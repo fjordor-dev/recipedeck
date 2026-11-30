@@ -472,7 +472,7 @@ class RecipeDeckView extends ItemView {
           ? `No recipes found in "${this.plugin.settings.recipesFolder}". Click "+ Add / Find" to import or create one!`
           : "No recipes match your current filter."
       });
-      detailPane.style.display = "none";
+      const wEl = detailPane.closest(".rd-wrap"); if (wEl) wEl.removeClass("is-detail-open"); detailPane.style.display = "none";
       detailPane.empty();
       return;
     }
@@ -546,10 +546,10 @@ class RecipeDeckView extends ItemView {
     const selected = this.selectedPath ? list.find(r => r.path === this.selectedPath) : null;
     if (!selected) {
       this.selectedPath = null;
-      detailPane.style.display = "none";
+      const wEl = detailPane.closest(".rd-wrap"); if (wEl) wEl.removeClass("is-detail-open"); detailPane.style.display = "none";
       detailPane.empty();
     } else {
-      detailPane.style.display = "flex";
+      const wEl = detailPane.closest(".rd-wrap"); if (wEl) wEl.addClass("is-detail-open"); detailPane.style.display = "flex";
       this.renderDetail(selected, detailPane);
     }
   }

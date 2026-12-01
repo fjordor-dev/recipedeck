@@ -22,6 +22,7 @@ const DEFAULT_SETTINGS = {
   dailyNotesFolder: "",
   dailyNoteFormat: "YYYY-MM-DD",
   dailyNoteHeading: "",
+  customCategories: [],
   mealPlan: { Mon: [], Tue: [], Wed: [], Thu: [], Fri: [], Sat: [], Sun: [] }
 };
 
@@ -82,6 +83,69 @@ function decodeHtmlEntities(str) {
   const txt = document.createElement("textarea");
   txt.innerHTML = String(str);
   return txt.value.replace(/\s+/g, " ").trim();
+}
+
+function recipeMatchesCategory(recipe, catName) {
+  const target = String(catName || "").trim().toLowerCase();
+  if (!target) return false;
+  if (Array.isArray(recipe.categories) && recipe.categories.some(c => c.toLowerCase() === target)) return true;
+  if (Array.isArray(recipe.tags) && recipe.tags.some(t => t.toLowerCase() === target)) return true;
+  return false;
+}
+
+async function compressImageBuffer(arrayBuffer, maxBytes = 51200, maxDim = 600) {
+  try {
+    const blob = new Blob([arrayBuffer]);
+    const url = URL.createObjectURL(blob);
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = reject;
+      el.src = url;
+    });
+    URL.revokeObjectURL(url);
+
+    let w = img.naturalWidth || img.width;
+    let h = img.naturalHeight || img.height;
+    if (!w || !h) return { buffer: arrayBuffer, ext: "jpg" };
+
+    if (w > maxDim || h > maxDim) {
+      if (w >= h) {
+        h = Math.round((h * maxDim) / w);
+        w = maxDim;
+      } else {
+        w = Math.round((w * maxDim) / h);
+        h = maxDim;
+      }
+    }
+
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { buffer: arrayBuffer, ext: "jpg" };
+
+    let quality = 0.82;
+    let outBuf = null;
+    for (let attempt = 0; attempt < 6; attempt++) {
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const outBlob = await new Promise((res) => canvas.toBlob(res, "image/jpeg", quality));
+      if (!outBlob) break;
+      outBuf = await outBlob.arrayBuffer();
+      if (outBuf.byteLength <= maxBytes) break;
+      if (quality > 0.45) {
+        quality = Math.max(0.4, quality - 0.14);
+      } else {
+        w = Math.max(240, Math.round(w * 0.8));
+        h = Math.max(240, Math.round(h * 0.8));
+      }
+    }
+    if (outBuf && outBuf.byteLength > 0) {
+      return { buffer: outBuf, ext: "jpg" };
+    }
+  } catch (_) {}
+  return { buffer: arrayBuffer, ext: "jpg" };
 }
 
 function insertUnderHeading(content, heading, entry) {
@@ -244,9 +308,12 @@ class RecipeDeckView extends ItemView {
     this.sortBy = "title";
     this.filterPill = "all";
     this.selectedTag = "";
+    this.isAddingCategory = false;
     this.viewMode = "grid";
     this.selectedPath = null;
     this.isEditingDetail = false;
+    this.isPickingShopping = false;
+    this.shoppingPicked = new Set();
     this.scaleFactor = 1;
     this.checkedIngs = new Set();
     this.checkedSteps = new Set();
@@ -290,6 +357,9 @@ class RecipeDeckView extends ItemView {
       const cache = this.app.metadataCache.getFileCache(file);
       const fm = (cache && cache.frontmatter) || {};
       const tags = Array.isArray(fm.tags) ? fm.tags.map(String) : (fm.tags ? [String(fm.tags)] : []);
+      const categories = Array.isArray(fm.category)
+        ? fm.category.map(s => String(s).trim()).filter(Boolean)
+        : (fm.category ? String(fm.category).split(",").map(s => s.trim()).filter(Boolean) : []);
       recipes.push({
         file,
         path: file.path,
@@ -297,7 +367,8 @@ class RecipeDeckView extends ItemView {
         image: fm.image || fm.cover || "",
         time: Number(fm.time) || 0,
         servings: fm.servings ? String(fm.servings) : "",
-        category: fm.category || "",
+        category: categories.join(", "),
+        categories,
         cuisine: fm.cuisine || "",
         source: fm.source || "",
         favorite: Boolean(fm.favorite),
@@ -358,11 +429,14 @@ class RecipeDeckView extends ItemView {
 
   async renderLibrary(wrap) {
     const allRecipes = await this.loadRecipes();
+    const customCats = Array.isArray(this.plugin.settings.customCategories)
+      ? this.plugin.settings.customCategories
+      : [];
 
     const controls = wrap.createDiv({ cls: "rd-controls" });
     const searchInput = controls.createEl("input", {
       type: "text",
-      placeholder: "Search recipes, tags, cuisine...",
+      placeholder: "Search recipes, categories, tags...",
       cls: "rd-search",
       value: this.searchQuery
     });
@@ -395,7 +469,7 @@ class RecipeDeckView extends ItemView {
       this.render();
     };
 
-    // Filter pills
+    // Filter pills (built-in + custom categories)
     const pills = wrap.createDiv({ cls: "rd-pills" });
     [
       ["all", `All (${allRecipes.length})`],
@@ -412,6 +486,64 @@ class RecipeDeckView extends ItemView {
         this.render();
       };
     });
+
+    customCats.forEach((cat) => {
+      const key = `cat:${cat}`;
+      const count = allRecipes.filter(r => recipeMatchesCategory(r, cat)).length;
+      const p = pills.createEl("button", {
+        text: `${cat} (${count})`,
+        cls: `rd-pill ${this.filterPill === key ? "is-active" : ""}`
+      });
+      p.onclick = () => {
+        this.filterPill = this.filterPill === key ? "all" : key;
+        this.render();
+      };
+    });
+
+    if (this.isAddingCategory) {
+      const form = pills.createDiv({ cls: "rd-inline-cat-form" });
+      const catIn = form.createEl("input", {
+        type: "text",
+        cls: "rd-inline-cat-input",
+        placeholder: "e.g. Surdeg, Sötdeg..."
+      });
+      const saveCat = async () => {
+        const name = catIn.value.trim();
+        this.isAddingCategory = false;
+        if (name) {
+          const exists = customCats.some(c => c.toLowerCase() === name.toLowerCase());
+          if (!exists) {
+            this.plugin.settings.customCategories = [...customCats, name];
+            await this.plugin.saveSettings();
+            this.filterPill = `cat:${name}`;
+            new Notice(`Added category "${name}"`);
+          } else {
+            const existing = customCats.find(c => c.toLowerCase() === name.toLowerCase());
+            this.filterPill = `cat:${existing}`;
+          }
+        }
+        this.render();
+      };
+      catIn.onkeydown = (e) => {
+        if (e.key === "Enter") { e.preventDefault(); saveCat(); }
+        if (e.key === "Escape") { this.isAddingCategory = false; this.render(); }
+      };
+      const addOk = form.createEl("button", { text: "✓", cls: "rd-pill is-active" });
+      addOk.onclick = saveCat;
+      const addCancel = form.createEl("button", { text: "✕", cls: "rd-pill" });
+      addCancel.onclick = () => { this.isAddingCategory = false; this.render(); };
+      setTimeout(() => catIn.focus(), 10);
+    } else {
+      const newCatBtn = pills.createEl("button", {
+        text: "+ Category",
+        cls: "rd-pill rd-pill-add",
+        attr: { title: "Create a custom category pill" }
+      });
+      newCatBtn.onclick = () => {
+        this.isAddingCategory = true;
+        this.render();
+      };
+    }
 
     if (this.selectedTag) {
       const tagPill = pills.createEl("button", {
@@ -452,6 +584,10 @@ class RecipeDeckView extends ItemView {
       if (this.filterPill === "fav" && !r.favorite) return false;
       if (this.filterPill === "quick" && (!r.time || r.time > 30)) return false;
       if (this.filterPill === "made" && r.madeCount < 1) return false;
+      if (this.filterPill.startsWith("cat:")) {
+        const catTarget = this.filterPill.slice(4);
+        if (!recipeMatchesCategory(r, catTarget)) return false;
+      }
       if (this.selectedTag && !r.tags.some(t => t.toLowerCase() === this.selectedTag.toLowerCase())) return false;
       if (!q) return true;
       const hay = `${r.title} ${r.category} ${r.cuisine} ${r.tags.join(" ")}`.toLowerCase();
@@ -472,7 +608,9 @@ class RecipeDeckView extends ItemView {
           ? `No recipes found in "${this.plugin.settings.recipesFolder}". Click "+ Add / Find" to import or create one!`
           : "No recipes match your current filter."
       });
-      const wEl = detailPane.closest(".rd-wrap"); if (wEl) wEl.removeClass("is-detail-open"); detailPane.style.display = "none";
+      const wEl = detailPane.closest(".rd-wrap");
+      if (wEl) wEl.removeClass("is-detail-open");
+      detailPane.style.display = "none";
       detailPane.empty();
       return;
     }
@@ -484,6 +622,8 @@ class RecipeDeckView extends ItemView {
         this.selectedPath = r.path;
       }
       this.isEditingDetail = false;
+      this.isPickingShopping = false;
+      this.shoppingPicked.clear();
       this.scaleFactor = 1;
       this.checkedIngs.clear();
       this.checkedSteps.clear();
@@ -506,6 +646,7 @@ class RecipeDeckView extends ItemView {
           imgWrap.createDiv({ cls: "rd-card-placeholder", text: "🍽️" });
         }
         if (r.favorite) imgWrap.createDiv({ cls: "rd-card-fav", text: "❤️" });
+        if (r.category) imgWrap.createDiv({ cls: "rd-card-cat-badge", text: r.category });
 
         const body = card.createDiv({ cls: "rd-card-body" });
         body.createDiv({ cls: "rd-card-title", text: r.title });
@@ -538,20 +679,55 @@ class RecipeDeckView extends ItemView {
         row.onclick = () => toggleSelect(r);
         row.createSpan({ text: `${r.favorite ? "❤️ " : ""}${r.title}` });
         const meta = row.createSpan({ cls: "rd-card-meta" });
+        if (r.category) meta.createSpan({ cls: "rd-tag", text: r.category });
         if (r.time) meta.createSpan({ text: `⏱ ${r.time}m` });
         if (r.madeCount > 0) meta.createSpan({ text: `✓ ${r.madeCount}x` });
       }
     }
 
     const selected = this.selectedPath ? list.find(r => r.path === this.selectedPath) : null;
+    const wEl = detailPane.closest(".rd-wrap");
     if (!selected) {
       this.selectedPath = null;
-      const wEl = detailPane.closest(".rd-wrap"); if (wEl) wEl.removeClass("is-detail-open"); detailPane.style.display = "none";
+      if (wEl) wEl.removeClass("is-detail-open");
+      detailPane.style.display = "none";
       detailPane.empty();
     } else {
-      const wEl = detailPane.closest(".rd-wrap"); if (wEl) wEl.addClass("is-detail-open"); detailPane.style.display = "flex";
+      if (wEl) wEl.addClass("is-detail-open");
+      detailPane.style.display = "flex";
       this.renderDetail(selected, detailPane);
     }
+  }
+
+  renderCategoryPicker(parentEl, currentVal, onChange) {
+    const customCats = Array.isArray(this.plugin.settings.customCategories)
+      ? this.plugin.settings.customCategories
+      : [];
+
+    const catInput = parentEl.createEl("input", {
+      cls: "rd-input",
+      placeholder: "Category (e.g. Surdeg, Jästbak, Sötdeg, Middag)",
+      value: currentVal || ""
+    });
+    catInput.oninput = (e) => onChange(e.target.value);
+
+    if (customCats.length > 0) {
+      const quickRow = parentEl.createDiv({ cls: "rd-pills" });
+      customCats.forEach((cat) => {
+        const chip = quickRow.createEl("button", {
+          type: "button",
+          text: cat,
+          cls: `rd-pill ${String(catInput.value || "").trim().toLowerCase() === cat.toLowerCase() ? "is-active" : ""}`
+        });
+        chip.onclick = () => {
+          catInput.value = cat;
+          onChange(cat);
+          Array.from(quickRow.children).forEach(el => el.removeClass("is-active"));
+          chip.addClass("is-active");
+        };
+      });
+    }
+    return catInput;
   }
 
   async renderDetail(recipe, detailPane) {
@@ -569,6 +745,8 @@ class RecipeDeckView extends ItemView {
     closeBtn.onclick = () => {
       this.selectedPath = null;
       this.isEditingDetail = false;
+      this.isPickingShopping = false;
+      this.shoppingPicked.clear();
       this.render();
     };
 
@@ -578,6 +756,7 @@ class RecipeDeckView extends ItemView {
     }
 
     const meta = detailPane.createDiv({ cls: "rd-card-meta" });
+    if (recipe.category) meta.createSpan({ cls: "rd-tag", text: recipe.category });
     if (recipe.time) meta.createSpan({ text: `⏱ ${recipe.time} min` });
     if (recipe.servings) meta.createSpan({ text: `🍽️ ${recipe.servings}` });
     meta.createSpan({ text: `✓ Made ${recipe.madeCount}x` });
@@ -612,14 +791,20 @@ class RecipeDeckView extends ItemView {
       await this.render();
     };
 
-    const shopBtn = actions.createEl("button", { text: "🛒 Add to shopping list", cls: "rd-btn" });
-    shopBtn.onclick = async () => {
+    const shopBtn = actions.createEl("button", {
+      text: this.isPickingShopping ? "🛒 Close list" : "🛒 Add to shopping list",
+      cls: `rd-btn ${this.isPickingShopping ? "is-active" : ""}`
+    });
+    shopBtn.onclick = () => {
       if (ingredients.length === 0) {
         new Notice("No ingredients found under ## Ingredients.");
         return;
       }
-      const scaled = ingredients.map(l => scaleIngredientLine(l, this.scaleFactor));
-      await this.plugin.addToShoppingList(recipe.title, scaled);
+      this.isPickingShopping = !this.isPickingShopping;
+      if (this.isPickingShopping) {
+        this.shoppingPicked.clear();
+      }
+      this.renderDetail(recipe, detailPane);
     };
 
     const favBtn = actions.createEl("button", {
@@ -646,6 +831,83 @@ class RecipeDeckView extends ItemView {
     openBtn.onclick = () => {
       this.app.workspace.getLeaf(false).openFile(recipe.file);
     };
+
+    // Expandable Shopping List Selection Picker
+    if (this.isPickingShopping && ingredients.length > 0) {
+      const shopBox = detailPane.createDiv({ cls: "rd-box rd-shop-picker" });
+      const shopHead = shopBox.createDiv({ cls: "rd-shop-picker-head" });
+      shopHead.createSpan({ text: "Pick ingredients to buy:" });
+
+      const headBtns = shopHead.createDiv({ cls: "rd-row" });
+      const allSelected = this.shoppingPicked.size === ingredients.length;
+      const toggleAllBtn = headBtns.createEl("button", {
+        text: allSelected ? "Clear all" : "Select all",
+        cls: "rd-pill"
+      });
+      toggleAllBtn.onclick = () => {
+        if (allSelected) {
+          this.shoppingPicked.clear();
+        } else {
+          ingredients.forEach((_, i) => this.shoppingPicked.add(i));
+        }
+        this.renderDetail(recipe, detailPane);
+      };
+
+      const closeShopBtn = headBtns.createEl("button", {
+        text: "✕",
+        cls: "rd-close-btn",
+        attr: { title: "Close picker" }
+      });
+      closeShopBtn.onclick = () => {
+        this.isPickingShopping = false;
+        this.shoppingPicked.clear();
+        this.renderDetail(recipe, detailPane);
+      };
+
+      const shopUl = shopBox.createEl("ul", { cls: "rd-check-list" });
+      ingredients.forEach((line, idx) => {
+        const isPicked = this.shoppingPicked.has(idx);
+        const li = shopUl.createEl("li", { cls: "rd-check-item" });
+        const cb = li.createEl("input", { type: "checkbox" });
+        cb.checked = isPicked;
+        li.createSpan({ text: scaleIngredientLine(line, this.scaleFactor) });
+        li.onclick = () => {
+          if (this.shoppingPicked.has(idx)) this.shoppingPicked.delete(idx);
+          else this.shoppingPicked.add(idx);
+          this.renderDetail(recipe, detailPane);
+        };
+      });
+
+      const shopFoot = shopBox.createDiv({ cls: "rd-actions" });
+      const pickedCount = this.shoppingPicked.size;
+      const addSelBtn = shopFoot.createEl("button", {
+        text: `🛒 Add selected (${pickedCount})`,
+        cls: "rd-btn rd-btn-primary"
+      });
+      addSelBtn.disabled = pickedCount === 0;
+      addSelBtn.onclick = async () => {
+        if (this.shoppingPicked.size === 0) return;
+        const chosen = ingredients
+          .filter((_, idx) => this.shoppingPicked.has(idx))
+          .map(l => scaleIngredientLine(l, this.scaleFactor));
+        await this.plugin.addToShoppingList(recipe.title, chosen);
+        this.isPickingShopping = false;
+        this.shoppingPicked.clear();
+        this.renderDetail(recipe, detailPane);
+      };
+
+      const addAllBtn = shopFoot.createEl("button", {
+        text: `Add all (${ingredients.length})`,
+        cls: "rd-btn"
+      });
+      addAllBtn.onclick = async () => {
+        const scaled = ingredients.map(l => scaleIngredientLine(l, this.scaleFactor));
+        await this.plugin.addToShoppingList(recipe.title, scaled);
+        this.isPickingShopping = false;
+        this.shoppingPicked.clear();
+        this.renderDetail(recipe, detailPane);
+      };
+    }
 
     // Quick weekly plan strip
     const dayStrip = detailPane.createDiv({ cls: "rd-day-strip" });
@@ -676,6 +938,7 @@ class RecipeDeckView extends ItemView {
     if (this.isEditingDetail) {
       const editBox = detailPane.createDiv({ cls: "rd-box" });
       let editTitle = recipe.title;
+      let editCategory = recipe.category || "";
       let editTime = String(recipe.time || "");
       let editServings = recipe.servings || "";
       let editTags = recipe.tags.join(", ");
@@ -683,6 +946,8 @@ class RecipeDeckView extends ItemView {
 
       const tIn = editBox.createEl("input", { cls: "rd-input", placeholder: "Title", value: editTitle });
       tIn.oninput = (e) => { editTitle = e.target.value; };
+
+      this.renderCategoryPicker(editBox, editCategory, (val) => { editCategory = val; });
 
       const r1 = editBox.createDiv({ cls: "rd-row" });
       const tmIn = r1.createEl("input", { cls: "rd-search", placeholder: "Time (min)", value: editTime });
@@ -722,6 +987,7 @@ class RecipeDeckView extends ItemView {
         const parsedTags = editTags.split(",").map(s => s.trim()).filter(Boolean);
         await this.app.fileManager.processFrontMatter(recipe.file, (fm) => {
           fm.title = editTitle.trim() || recipe.title;
+          fm.category = editCategory.trim();
           fm.time = Number(editTime) || 0;
           fm.servings = editServings.trim();
           fm.tags = parsedTags;
@@ -906,8 +1172,9 @@ class RecipeDeckView extends ItemView {
       b.onclick = () => {
         this.addMode = key;
         if (key === "manual" && !this.draft) {
+          const activeCat = this.filterPill.startsWith("cat:") ? this.filterPill.slice(4) : "";
           this.draft = {
-            title: "", time: "", servings: "", category: "", cuisine: "",
+            title: "", time: "", servings: "", category: activeCat, cuisine: "",
             source: "", image: "", tags: [], ingredients: [], steps: []
           };
         }
@@ -1047,6 +1314,8 @@ class RecipeDeckView extends ItemView {
     const titleIn = box.createEl("input", { cls: "rd-input", placeholder: "Recipe title", value: d.title });
     titleIn.oninput = (e) => { d.title = e.target.value; };
 
+    this.renderCategoryPicker(box, d.category, (val) => { d.category = val; });
+
     const row1 = box.createDiv({ cls: "rd-row" });
     const timeIn = row1.createEl("input", { cls: "rd-search", placeholder: "Time (minutes)", value: String(d.time || "") });
     timeIn.oninput = (e) => { d.time = e.target.value; };
@@ -1166,6 +1435,72 @@ class RecipeDeckSettingTab extends PluginSettingTab {
           await this.plugin.saveSettings();
         }));
 
+    new Setting(containerEl).setName("Custom categories").setHeading();
+
+    let newCatVal = "";
+    new Setting(containerEl)
+      .setName("Add category pill")
+      .setDesc("Appears on the filter bar in My Recipes (matches both the category property and tags).")
+      .addText(t => t
+        .setPlaceholder("e.g. Surdeg, Jästbak, Sötdeg")
+        .onChange((v) => { newCatVal = v; }))
+      .addButton(b => b
+        .setButtonText("Add")
+        .setCta()
+        .onClick(async () => {
+          const name = newCatVal.trim();
+          if (!name) return;
+          const list = Array.isArray(this.plugin.settings.customCategories)
+            ? [...this.plugin.settings.customCategories]
+            : [];
+          if (!list.some(c => c.toLowerCase() === name.toLowerCase())) {
+            list.push(name);
+            this.plugin.settings.customCategories = list;
+            await this.plugin.saveSettings();
+            this.display();
+          }
+        }));
+
+    const cats = Array.isArray(this.plugin.settings.customCategories)
+      ? this.plugin.settings.customCategories
+      : [];
+
+    cats.forEach((cat, idx) => {
+      const s = new Setting(containerEl).setName(cat);
+      if (idx > 0) {
+        s.addExtraButton(btn => btn
+          .setIcon("up-chevron-glyph")
+          .setTooltip("Move up")
+          .onClick(async () => {
+            const arr = [...cats];
+            [arr[idx - 1], arr[idx]] = [arr[idx], arr[idx - 1]];
+            this.plugin.settings.customCategories = arr;
+            await this.plugin.saveSettings();
+            this.display();
+          }));
+      }
+      if (idx < cats.length - 1) {
+        s.addExtraButton(btn => btn
+          .setIcon("down-chevron-glyph")
+          .setTooltip("Move down")
+          .onClick(async () => {
+            const arr = [...cats];
+            [arr[idx + 1], arr[idx]] = [arr[idx], arr[idx + 1]];
+            this.plugin.settings.customCategories = arr;
+            await this.plugin.saveSettings();
+            this.display();
+          }));
+      }
+      s.addExtraButton(btn => btn
+        .setIcon("trash")
+        .setTooltip("Remove category")
+        .onClick(async () => {
+          this.plugin.settings.customCategories = cats.filter((_, i) => i !== idx);
+          await this.plugin.saveSettings();
+          this.display();
+        }));
+    });
+
     new Setting(containerEl).setName("Daily Note mirroring").setHeading();
 
     new Setting(containerEl)
@@ -1204,7 +1539,7 @@ class RecipeDeckSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Download images locally")
-      .setDesc("Save recipe photos inside your vault for offline access.")
+      .setDesc("Save recipe photos inside your vault for offline access (auto-compressed <= 50 KB).")
       .addToggle(t => t
         .setValue(this.plugin.settings.downloadImages)
         .onChange(async (v) => {
@@ -1229,6 +1564,9 @@ module.exports = class RecipeDeckPlugin extends Plugin {
     this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
     if (!this.settings.mealPlan) {
       this.settings.mealPlan = { Mon: [], Tue: [], Wed: [], Thu: [], Fri: [], Sat: [], Sun: [] };
+    }
+    if (!Array.isArray(this.settings.customCategories)) {
+      this.settings.customCategories = [];
     }
 
     this.registerView(VIEW_TYPE_RECIPEDECK, (leaf) => new RecipeDeckView(leaf, this));
@@ -1275,8 +1613,7 @@ module.exports = class RecipeDeckPlugin extends Plugin {
     try {
       const folder = (this.settings.imagesFolder || "Attachments/Recipes").replace(/^\/+|\/+$/g, "");
       await this.ensureFolder(folder);
-      const extMatch = String(origName || "").match(/\.(jpg|jpeg|png|webp|gif)$/i);
-      const ext = extMatch ? extMatch[1].toLowerCase() : "jpg";
+      const { buffer, ext } = await compressImageBuffer(arrayBuffer, 51200, 600);
       const safeBase = sanitizeFileName(baseName);
       let fileName = `${safeBase}.${ext}`;
       let fullPath = `${folder}/${fileName}`;
@@ -1285,7 +1622,7 @@ module.exports = class RecipeDeckPlugin extends Plugin {
         fileName = `${safeBase}-${idx++}.${ext}`;
         fullPath = `${folder}/${fileName}`;
       }
-      await this.app.vault.createBinary(fullPath, arrayBuffer);
+      await this.app.vault.createBinary(fullPath, buffer);
       return `[[${fileName}]]`;
     } catch (err) {
       new Notice("Image upload failed: " + err.message);
@@ -1300,12 +1637,11 @@ module.exports = class RecipeDeckPlugin extends Plugin {
       const res = await requestUrl({ url });
       const folder = this.settings.imagesFolder.replace(/^\/+|\/+$/g, "");
       await this.ensureFolder(folder);
-      const extMatch = url.match(/\.(jpg|jpeg|png|webp)(?:$|\?)/i);
-      const ext = extMatch ? extMatch[1].toLowerCase() : "jpg";
+      const { buffer, ext } = await compressImageBuffer(res.arrayBuffer, 51200, 600);
       const fileName = `${sanitizeFileName(baseName)}.${ext}`;
       const fullPath = `${folder}/${fileName}`;
       if (!this.app.vault.getAbstractFileByPath(fullPath)) {
-        await this.app.vault.createBinary(fullPath, res.arrayBuffer);
+        await this.app.vault.createBinary(fullPath, buffer);
       }
       return `[[${fileName}]]`;
     } catch (_) {

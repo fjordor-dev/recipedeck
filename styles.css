@@ -81,10 +81,37 @@
   cursor: pointer;
 }
 
+.rd-pill:hover {
+  border-color: var(--interactive-accent);
+  color: var(--text-normal);
+}
+
 .rd-pill.is-active {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
   border-color: var(--interactive-accent);
+}
+
+.rd-pill-add {
+  border-style: dashed;
+  color: var(--text-normal);
+}
+
+.rd-inline-cat-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.rd-inline-cat-input {
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  width: 150px;
+  border: 1px solid var(--interactive-accent);
+  background: var(--background-primary);
+  color: var(--text-normal);
 }
 
 .rd-main {
@@ -162,6 +189,18 @@
   border-radius: 999px;
   padding: 2px 6px;
   font-size: 12px;
+}
+
+.rd-card-cat-badge {
+  position: absolute;
+  bottom: 6px;
+  left: 6px;
+  background: rgba(0, 0, 0, 0.65);
+  color: #fff;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .rd-card-body {
@@ -294,10 +333,34 @@
   border-color: var(--interactive-accent);
 }
 
+.rd-btn.is-active {
+  border-color: var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+.rd-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .rd-btn-primary {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
   border-color: var(--interactive-accent);
+}
+
+.rd-shop-picker {
+  border-color: var(--interactive-accent);
+}
+
+.rd-shop-picker-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .rd-day-strip {

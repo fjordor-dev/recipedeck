@@ -457,6 +457,7 @@ class RecipeDeckView extends ItemView {
     this.viewMode = "grid";
     this.selectedPath = null;
     this.isEditingDetail = false;
+    this.cookMode = false;
     this.isPickingShopping = false;
     this.shoppingPicked = new Set();
     this.scaleFactor = 1;
@@ -475,6 +476,7 @@ class RecipeDeckView extends ItemView {
     this.timerRemainingMs = 0;
     this.timerInterval = null;
     this.timerClockEl = null;
+    this.miniTimerClockEl = null;
     this.wakeLock = null;
     this.keepAwakeManual = false;
     this.audioCtx = null;
@@ -608,11 +610,17 @@ class RecipeDeckView extends ItemView {
           this.timerClockEl.textContent = "00:00";
           this.timerClockEl.removeClass("is-running");
         }
+        if (this.miniTimerClockEl) {
+          this.miniTimerClockEl.textContent = "00:00";
+        }
       } else {
         this.timerRemainingMs = rem;
         if (this.timerClockEl) {
           this.timerClockEl.textContent = formatTimerClock(rem);
           this.timerClockEl.addClass("is-running");
+        }
+        if (this.miniTimerClockEl) {
+          this.miniTimerClockEl.textContent = formatTimerClock(rem);
         }
       }
     }, 250);
@@ -913,6 +921,7 @@ class RecipeDeckView extends ItemView {
         this.selectedPath = r.path;
       }
       this.isEditingDetail = false;
+    this.cookMode = false;
       this.isPickingShopping = false;
       this.shoppingPicked.clear();
       this.scaleFactor = 1;
@@ -1026,15 +1035,50 @@ class RecipeDeckView extends ItemView {
     const content = await this.app.vault.read(recipe.file);
     const { ingredients, steps } = parseRecipeSections(content);
 
+    if (this.cookMode) detailPane.addClass("is-cook-mode");
+    else detailPane.removeClass("is-cook-mode");
+
+    const isRunningTop = this.timerEndTs > Date.now();
     const header = detailPane.createDiv({ cls: "rd-detail-header" });
     header.createEl("h3", { cls: "rd-detail-title", text: recipe.title });
-    const closeBtn = header.createEl("button", {
-      text: "✕",
+
+    const headerBtns = header.createDiv({ cls: "rd-detail-header-actions" });
+    this.miniTimerClockEl = null;
+    if (this.cookMode && isRunningTop) {
+      const miniBadge = headerBtns.createDiv({ cls: "rd-mini-timer" });
+      miniBadge.createSpan({ text: "\u23F1" });
+      this.miniTimerClockEl = miniBadge.createSpan({
+        text: formatTimerClock(this.timerEndTs - Date.now())
+      });
+      const miniStop = miniBadge.createEl("button", {
+        text: "\u23F9",
+        cls: "rd-mini-timer-stop",
+        attr: { title: "Stop timer" }
+      });
+      miniStop.onclick = () => {
+        this.stopKitchenTimer();
+        this.renderDetail(recipe, detailPane);
+      };
+    }
+
+    const cookBtn = headerBtns.createEl("button", {
+      text: this.cookMode ? "\u25BC Controls" : "\uD83C\uDF73 Cook",
+      cls: `rd-close-btn ${this.cookMode ? "is-active" : ""}`,
+      attr: { title: this.cookMode ? "Show controls & photo" : "Collapse controls for cooking" }
+    });
+    cookBtn.onclick = () => {
+      this.cookMode = !this.cookMode;
+      this.renderDetail(recipe, detailPane);
+    };
+
+    const closeBtn = headerBtns.createEl("button", {
+      text: "\u2715",
       cls: "rd-close-btn",
       attr: { title: "Close recipe" }
     });
     closeBtn.onclick = () => {
       this.selectedPath = null;
+      this.cookMode = false;
       this.isEditingDetail = false;
       this.isPickingShopping = false;
       this.shoppingPicked.clear();
@@ -1043,18 +1087,18 @@ class RecipeDeckView extends ItemView {
 
     const src = this.resolveImageSrc(recipe.image, recipe.path);
     if (src) {
-      detailPane.createEl("img", { cls: "rd-detail-img", attr: { src, alt: recipe.title } });
+      detailPane.createEl("img", { cls: "rd-detail-img rd-cook-hide", attr: { src, alt: recipe.title } });
     }
 
-    const meta = detailPane.createDiv({ cls: "rd-card-meta" });
+    const meta = detailPane.createDiv({ cls: "rd-card-meta rd-cook-hide" });
     if (recipe.category) meta.createSpan({ cls: "rd-tag", text: recipe.category });
-    if (recipe.time) meta.createSpan({ text: `⏱ ${recipe.time} min` });
-    if (recipe.servings) meta.createSpan({ text: `🍽️ ${recipe.servings}` });
-    meta.createSpan({ text: `✓ Made ${recipe.madeCount}x` });
+    if (recipe.time) meta.createSpan({ text: `\u23F1 ${recipe.time} min` });
+    if (recipe.servings) meta.createSpan({ text: `\uD83C\uDF7D\uFE0F ${recipe.servings}` });
+    meta.createSpan({ text: `\u2713 Made ${recipe.madeCount}x` });
     if (recipe.lastMade) meta.createSpan({ text: `Last: ${recipe.lastMade}` });
 
     if (recipe.tags.length > 0) {
-      const tagsRow = detailPane.createDiv({ cls: "rd-tags" });
+      const tagsRow = detailPane.createDiv({ cls: "rd-tags rd-cook-hide" });
       recipe.tags.forEach((t) => {
         const isTagActive = this.selectedTag.toLowerCase() === t.toLowerCase();
         const tagEl = tagsRow.createSpan({
@@ -1069,7 +1113,7 @@ class RecipeDeckView extends ItemView {
     }
 
     // Kitchen Timer & Wake Lock Bar
-    const timerBar = detailPane.createDiv({ cls: "rd-timer-bar" });
+    const timerBar = detailPane.createDiv({ cls: "rd-timer-bar rd-cook-hide" });
     const timerTop = timerBar.createDiv({ cls: "rd-timer-top" });
     const isRunning = this.timerEndTs > Date.now();
     const initialMs = isRunning ? (this.timerEndTs - Date.now()) : this.timerRemainingMs;
@@ -1133,7 +1177,7 @@ class RecipeDeckView extends ItemView {
     };
 
     // Action buttons
-    const actions = detailPane.createDiv({ cls: "rd-actions" });
+    const actions = detailPane.createDiv({ cls: "rd-actions rd-cook-hide" });
 
     const madeBtn = actions.createEl("button", { text: "✓ Mark as made", cls: "rd-btn rd-btn-primary" });
     madeBtn.onclick = async () => {
@@ -1274,7 +1318,7 @@ class RecipeDeckView extends ItemView {
     }
 
     // Quick weekly plan strip
-    const dayStrip = detailPane.createDiv({ cls: "rd-day-strip" });
+    const dayStrip = detailPane.createDiv({ cls: "rd-day-strip rd-cook-hide" });
     dayStrip.createSpan({ text: "📅 Plan:" });
     const plan = this.plugin.settings.mealPlan || {};
     WEEK_DAYS.forEach(([shortKey]) => {
@@ -1358,6 +1402,7 @@ class RecipeDeckView extends ItemView {
           fm.image = editImage.trim();
         });
         this.isEditingDetail = false;
+    this.cookMode = false;
         new Notice("Recipe updated!");
         await this.render();
       };
@@ -1365,7 +1410,7 @@ class RecipeDeckView extends ItemView {
 
     // Portion scaler + Metric unit converter + Ingredients
     if (ingredients.length > 0) {
-      const scaler = detailPane.createDiv({ cls: "rd-scaler" });
+      const scaler = detailPane.createDiv({ cls: "rd-scaler rd-cook-hide" });
       scaler.createSpan({ text: "Scale:" });
       [0.5, 1, 1.5, 2].forEach((f) => {
         const b = scaler.createEl("button", {

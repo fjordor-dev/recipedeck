@@ -52,6 +52,17 @@ function todayStr() {
   return `${y}-${m}-${day}`;
 }
 
+function formatTimerClock(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  if (h > 0) {
+    return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 function parseIsoDuration(iso) {
   if (!iso || typeof iso !== "string") return "";
   const m = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?/i);
@@ -62,20 +73,92 @@ function parseIsoDuration(iso) {
   return total > 0 ? total : "";
 }
 
-function scaleIngredientLine(line, factor) {
-  if (factor === 1) return line;
-  return line.replace(/^(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)/, (match) => {
-    let val = 0;
-    if (match.includes("/")) {
-      const [a, b] = match.split("/").map(s => parseFloat(s.trim()));
-      if (b) val = a / b;
-    } else {
-      val = parseFloat(match.replace(",", "."));
+function parseNumToken(tok) {
+  const clean = String(tok || "").trim();
+  if (!clean) return NaN;
+  if (clean.includes("/")) {
+    const parts = clean.split("/");
+    if (parts.length === 2) {
+      const a = parseFloat(parts[0].replace(",", "."));
+      const b = parseFloat(parts[1].replace(",", "."));
+      if (b) return a / b;
     }
+  }
+  return parseFloat(clean.replace(",", "."));
+}
+
+function scaleIngredientLine(line, factor) {
+  if (!factor || factor === 1) return line;
+  return line.replace(/^(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)/, (match) => {
+    const val = parseNumToken(match);
     if (!val || isNaN(val)) return match;
     const scaled = Math.round(val * factor * 100) / 100;
     return String(scaled);
   });
+}
+
+function convertUnitsToMetric(text) {
+  if (!text) return text;
+  let out = String(text);
+
+  // Temperature: °F or degrees F -> °C
+  out = out.replace(/(\d{2,3})\s*(?:°\s*F\b|degrees?\s*F\b|fahrenheit\b)/gi, (_, fStr) => {
+    const f = parseFloat(fStr);
+    if (isNaN(f)) return _;
+    const c = Math.round(((f - 32) * 5) / 9 / 5) * 5;
+    return `${c} °C`;
+  });
+
+  // Volume & Weight: cups, tbsp, tsp, oz, lb
+  out = out.replace(
+    /(\d+(?:[.,]\d+)?(?:\s*\/\s*\d+)?)\s*(cups?|tablespoons?|tbsp|teaspoons?|tsp|ounces?|oz|pounds?|lbs?)\b/gi,
+    (full, numStr, unitRaw) => {
+      const val = parseNumToken(numStr);
+      if (!val || isNaN(val)) return full;
+      const u = unitRaw.toLowerCase();
+      if (u.startsWith("cup")) {
+        const dl = Math.round(val * 2.366 * 10) / 10;
+        return `${dl} dl`;
+      }
+      if (u === "tbsp" || u.startsWith("tablespoon")) {
+        const msk = Math.round(val * 10) / 10;
+        return `${msk} msk`;
+      }
+      if (u === "tsp" || u.startsWith("teaspoon")) {
+        const tsk = Math.round(val * 10) / 10;
+        return `${tsk} tsk`;
+      }
+      if (u === "oz" || u.startsWith("ounce")) {
+        const g = Math.round(val * 28.35);
+        return `${g} g`;
+      }
+      if (u === "lb" || u === "lbs" || u.startsWith("pound")) {
+        const g = Math.round(val * 453.6);
+        return g >= 1000 ? `${Math.round((g / 1000) * 100) / 100} kg` : `${g} g`;
+      }
+      return full;
+    }
+  );
+
+  return out;
+}
+
+function extractStepTimers(steps) {
+  const found = [];
+  const regex = /(\d+(?:[.,]\d+)?)\s*(timmar|timme|tim|hours|hour|hrs|hr|minuter|minuten|mins|min|minutes|minute)\b/gi;
+  (steps || []).forEach((s) => {
+    let m;
+    while ((m = regex.exec(s)) !== null) {
+      const num = parseFloat(m[1].replace(",", "."));
+      const unit = m[2].toLowerCase();
+      if (!num || isNaN(num)) continue;
+      const mins = (unit.startsWith("tim") || unit.startsWith("h")) ? Math.round(num * 60) : Math.round(num);
+      if (mins >= 1 && mins <= 720 && !found.includes(mins)) {
+        found.push(mins);
+      }
+    }
+  });
+  return found.slice(0, 6);
 }
 
 function decodeHtmlEntities(str) {
@@ -91,6 +174,68 @@ function recipeMatchesCategory(recipe, catName) {
   if (Array.isArray(recipe.categories) && recipe.categories.some(c => c.toLowerCase() === target)) return true;
   if (Array.isArray(recipe.tags) && recipe.tags.some(t => t.toLowerCase() === target)) return true;
   return false;
+}
+
+function parseRawRecipeText(rawText, fallbackTitle = "") {
+  const lines = String(rawText || "")
+    .split(/\r?\n/)
+    .map(l => l.trim())
+    .filter(Boolean);
+
+  if (lines.length === 0) return null;
+
+  let title = fallbackTitle.trim();
+  let startIdx = 0;
+
+  if (!title && lines[0].length < 85 && !/^[-*\d•]/.test(lines[0])) {
+    title = lines[0].replace(/^#+\s*/, "").trim();
+    startIdx = 1;
+  }
+  if (!title) title = "Pasted Recipe";
+
+  const bodyLines = lines.slice(startIdx);
+  const ingHeaderRe = /^(?:#+\s*)?(?:ingredients|ingredienser|du behöver|till degen|fyllning)\s*:?$/i;
+  const stepHeaderRe = /^(?:#+\s*)?(?:instructions|steps|directions|method|gör så här|instruktioner|tillagning|så gör du)\s*:?$/i;
+
+  const hasExplicitHeaders = bodyLines.some(l => ingHeaderRe.test(l) || stepHeaderRe.test(l));
+  const ingredients = [];
+  const steps = [];
+
+  if (hasExplicitHeaders) {
+    let mode = "ing";
+    for (const line of bodyLines) {
+      if (ingHeaderRe.test(line)) { mode = "ing"; continue; }
+      if (stepHeaderRe.test(line)) { mode = "step"; continue; }
+      const cleaned = line.replace(/^(?:[-*•]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s*)/, "").trim();
+      if (!cleaned) continue;
+      if (mode === "step") steps.push(cleaned);
+      else ingredients.push(cleaned);
+    }
+  } else {
+    const unitHint = /^(?:[-*•]\s*)?(?:\d+(?:[.,/]\d+)?\s*(?:dl|cl|ml|l|g|kg|hg|msk|tsk|krm|st|förp|pkt|burk|cups?|tbsp|tsp|oz|lbs?)\b|ca\s+\d)/i;
+    for (const line of bodyLines) {
+      const cleaned = line.replace(/^(?:[-*•]\s*(?:\[[ xX]\]\s*)?|\d+[.)]\s*)/, "").trim();
+      if (!cleaned) continue;
+      if (/^\d+[.)]\s+/.test(line) || (cleaned.length > 48 && !unitHint.test(line))) {
+        steps.push(cleaned);
+      } else {
+        ingredients.push(cleaned);
+      }
+    }
+  }
+
+  return {
+    title,
+    time: "",
+    servings: "",
+    category: "",
+    cuisine: "",
+    source: "",
+    image: "",
+    tags: [],
+    ingredients,
+    steps
+  };
 }
 
 async function compressImageBuffer(arrayBuffer, maxBytes = 51200, maxDim = 600) {
@@ -315,12 +460,24 @@ class RecipeDeckView extends ItemView {
     this.isPickingShopping = false;
     this.shoppingPicked = new Set();
     this.scaleFactor = 1;
+    this.convertMetric = false;
     this.checkedIngs = new Set();
     this.checkedSteps = new Set();
     this.draft = null;
     this.mealResults = [];
     this.mealQuery = "";
     this.urlInput = "";
+    this.rawPasteText = "";
+    this.rawPasteTitle = "";
+
+    // Kitchen Timer & Wake Lock state
+    this.timerEndTs = 0;
+    this.timerRemainingMs = 0;
+    this.timerInterval = null;
+    this.timerClockEl = null;
+    this.wakeLock = null;
+    this.keepAwakeManual = false;
+    this.audioCtx = null;
   }
 
   getViewType() {
@@ -344,7 +501,136 @@ class RecipeDeckView extends ItemView {
         }
       })
     );
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (document.visibilityState === "visible" && (this.timerEndTs > 0 || this.keepAwakeManual)) {
+        this.syncWakeLock();
+      }
+    });
     await this.render();
+  }
+
+  async onClose() {
+    if (this.timerInterval) {
+      clearInterval(this.timerInterval);
+      this.timerInterval = null;
+    }
+    this.timerEndTs = 0;
+    this.keepAwakeManual = false;
+    await this.releaseWakeLock();
+  }
+
+  async syncWakeLock() {
+    const shouldLock = this.timerEndTs > 0 || this.keepAwakeManual;
+    if (shouldLock) {
+      if (!this.wakeLock && navigator.wakeLock && typeof navigator.wakeLock.request === "function") {
+        try {
+          this.wakeLock = await navigator.wakeLock.request("screen");
+          this.wakeLock.addEventListener("release", () => {
+            this.wakeLock = null;
+          });
+        } catch (_) {}
+      }
+    } else {
+      await this.releaseWakeLock();
+    }
+  }
+
+  async releaseWakeLock() {
+    if (this.wakeLock) {
+      try {
+        await this.wakeLock.release();
+      } catch (_) {}
+      this.wakeLock = null;
+    }
+  }
+
+  unlockAudio() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!this.audioCtx) this.audioCtx = new Ctx();
+      if (this.audioCtx.state === "suspended") this.audioCtx.resume();
+    } catch (_) {}
+  }
+
+  playKitchenChime() {
+    try {
+      if (navigator.vibrate) {
+        navigator.vibrate([300, 150, 300, 150, 450]);
+      }
+      this.unlockAudio();
+      if (!this.audioCtx) return;
+      const ctx = this.audioCtx;
+      const now = ctx.currentTime;
+      const notes = [880, 1174.66, 1318.51, 880, 1174.66, 1318.51];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(freq, now + i * 0.22);
+        gain.gain.setValueAtTime(0.001, now + i * 0.22);
+        gain.gain.exponentialRampToValueAtTime(0.32, now + i * 0.22 + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.22 + 0.2);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.22);
+        osc.stop(now + i * 0.22 + 0.21);
+      });
+    } catch (_) {}
+  }
+
+  startKitchenTimer(minutes) {
+    const mins = Number(minutes);
+    if (!mins || mins <= 0) return;
+    this.unlockAudio();
+    this.timerRemainingMs = Math.round(mins * 60 * 1000);
+    this.timerEndTs = Date.now() + this.timerRemainingMs;
+    this.syncWakeLock();
+
+    if (this.timerInterval) clearInterval(this.timerInterval);
+    this.timerInterval = setInterval(() => {
+      if (!this.timerEndTs) return;
+      const rem = this.timerEndTs - Date.now();
+      if (rem <= 0) {
+        this.timerEndTs = 0;
+        this.timerRemainingMs = 0;
+        clearInterval(this.timerInterval);
+        this.timerInterval = null;
+        this.syncWakeLock();
+        this.playKitchenChime();
+        new Notice("⏰ Kitchen timer finished!", 8000);
+        if (this.timerClockEl) {
+          this.timerClockEl.textContent = "00:00";
+          this.timerClockEl.removeClass("is-running");
+        }
+      } else {
+        this.timerRemainingMs = rem;
+        if (this.timerClockEl) {
+          this.timerClockEl.textContent = formatTimerClock(rem);
+          this.timerClockEl.addClass("is-running");
+        }
+      }
+    }, 250);
+  }
+
+  stopKitchenTimer() {
+    this.timerEndTs = 0;
+    this.timerRemainingMs = 0;
+    if (this.timerInterval) {
+      clearInterval(this.timerInterval);
+      this.timerInterval = null;
+    }
+    this.syncWakeLock();
+  }
+
+  formatDisplayIngredient(line) {
+    let out = scaleIngredientLine(line, this.scaleFactor);
+    if (this.convertMetric) out = convertUnitsToMetric(out);
+    return out;
+  }
+
+  formatDisplayStep(line) {
+    return this.convertMetric ? convertUnitsToMetric(line) : line;
   }
 
   async loadRecipes() {
@@ -777,6 +1063,70 @@ class RecipeDeckView extends ItemView {
       });
     }
 
+    // Kitchen Timer & Wake Lock Bar
+    const timerBar = detailPane.createDiv({ cls: "rd-timer-bar" });
+    const timerTop = timerBar.createDiv({ cls: "rd-timer-top" });
+    const isRunning = this.timerEndTs > Date.now();
+    const initialMs = isRunning ? (this.timerEndTs - Date.now()) : this.timerRemainingMs;
+    this.timerClockEl = timerTop.createSpan({
+      cls: `rd-timer-clock ${isRunning ? "is-running" : ""}`,
+      text: `⏱ ${formatTimerClock(initialMs)}`
+    });
+
+    const timerRight = timerTop.createDiv({ cls: "rd-row" });
+    const awakeBtn = timerRight.createEl("button", {
+      text: (this.keepAwakeManual || isRunning) ? "☀️ Screen awake" : "🌙 Keep awake",
+      cls: `rd-pill ${(this.keepAwakeManual || isRunning) ? "is-active" : ""}`,
+      attr: { title: "Prevent screen from sleeping while cooking" }
+    });
+    awakeBtn.onclick = async () => {
+      this.keepAwakeManual = !this.keepAwakeManual;
+      await this.syncWakeLock();
+      this.renderDetail(recipe, detailPane);
+    };
+
+    if (isRunning) {
+      const stopBtn = timerRight.createEl("button", { text: "⏹ Stop", cls: "rd-pill" });
+      stopBtn.onclick = () => {
+        this.stopKitchenTimer();
+        this.renderDetail(recipe, detailPane);
+      };
+    }
+
+    const timerPresets = timerBar.createDiv({ cls: "rd-pills" });
+    const detectedMins = extractStepTimers(steps);
+    const presetList = detectedMins.length > 0 ? detectedMins : [5, 10, 15, 30];
+    presetList.forEach((m) => {
+      const pBtn = timerPresets.createEl("button", {
+        text: `${m}m`,
+        cls: "rd-pill",
+        attr: { title: `Start ${m} minute timer` }
+      });
+      pBtn.onclick = () => {
+        this.startKitchenTimer(m);
+        this.renderDetail(recipe, detailPane);
+      };
+    });
+
+    const customMinIn = timerPresets.createEl("input", {
+      type: "number",
+      cls: "rd-timer-custom-input",
+      placeholder: "min",
+      attr: { min: "1", max: "720" }
+    });
+    const startCustomBtn = timerPresets.createEl("button", {
+      text: "▶",
+      cls: "rd-pill is-active",
+      attr: { title: "Start custom timer" }
+    });
+    startCustomBtn.onclick = () => {
+      const val = parseFloat(customMinIn.value);
+      if (val > 0) {
+        this.startKitchenTimer(val);
+        this.renderDetail(recipe, detailPane);
+      }
+    };
+
     // Action buttons
     const actions = detailPane.createDiv({ cls: "rd-actions" });
 
@@ -870,7 +1220,7 @@ class RecipeDeckView extends ItemView {
         const li = shopUl.createEl("li", { cls: "rd-check-item" });
         const cb = li.createEl("input", { type: "checkbox" });
         cb.checked = isPicked;
-        li.createSpan({ text: scaleIngredientLine(line, this.scaleFactor) });
+        li.createSpan({ text: this.formatDisplayIngredient(line) });
         li.onclick = () => {
           if (this.shoppingPicked.has(idx)) this.shoppingPicked.delete(idx);
           else this.shoppingPicked.add(idx);
@@ -889,7 +1239,7 @@ class RecipeDeckView extends ItemView {
         if (this.shoppingPicked.size === 0) return;
         const chosen = ingredients
           .filter((_, idx) => this.shoppingPicked.has(idx))
-          .map(l => scaleIngredientLine(l, this.scaleFactor));
+          .map(l => this.formatDisplayIngredient(l));
         await this.plugin.addToShoppingList(recipe.title, chosen);
         this.isPickingShopping = false;
         this.shoppingPicked.clear();
@@ -901,11 +1251,20 @@ class RecipeDeckView extends ItemView {
         cls: "rd-btn"
       });
       addAllBtn.onclick = async () => {
-        const scaled = ingredients.map(l => scaleIngredientLine(l, this.scaleFactor));
+        const scaled = ingredients.map(l => this.formatDisplayIngredient(l));
         await this.plugin.addToShoppingList(recipe.title, scaled);
         this.isPickingShopping = false;
         this.shoppingPicked.clear();
         this.renderDetail(recipe, detailPane);
+      };
+
+      const cleanCheckedBtn = shopFoot.createEl("button", {
+        text: "🧹 Clean checked",
+        cls: "rd-btn",
+        attr: { title: "Remove completed [x] items from shopping list" }
+      });
+      cleanCheckedBtn.onclick = async () => {
+        await this.plugin.cleanCheckedShoppingItems();
       };
     }
 
@@ -999,11 +1358,11 @@ class RecipeDeckView extends ItemView {
       };
     }
 
-    // Portion scaler + Ingredients
+    // Portion scaler + Metric unit converter + Ingredients
     if (ingredients.length > 0) {
       const scaler = detailPane.createDiv({ cls: "rd-scaler" });
-      scaler.createSpan({ text: "Scale servings:" });
-      [0.5, 1, 2].forEach((f) => {
+      scaler.createSpan({ text: "Scale:" });
+      [0.5, 1, 1.5, 2].forEach((f) => {
         const b = scaler.createEl("button", {
           text: `${f}x`,
           cls: `rd-pill ${this.scaleFactor === f ? "is-active" : ""}`
@@ -1014,6 +1373,31 @@ class RecipeDeckView extends ItemView {
         };
       });
 
+      const customScale = scaler.createEl("input", {
+        type: "number",
+        cls: "rd-scale-input",
+        placeholder: "1.0x",
+        value: [0.5, 1, 1.5, 2].includes(this.scaleFactor) ? "" : String(this.scaleFactor),
+        attr: { step: "0.25", min: "0.1", max: "20" }
+      });
+      customScale.onchange = () => {
+        const val = parseFloat(customScale.value);
+        if (val > 0) {
+          this.scaleFactor = val;
+          this.renderDetail(recipe, detailPane);
+        }
+      };
+
+      const metricBtn = scaler.createEl("button", {
+        text: "⚖️ Metric",
+        cls: `rd-pill ${this.convertMetric ? "is-active" : ""}`,
+        attr: { title: "Convert cups, oz, lb and °F to dl, g and °C" }
+      });
+      metricBtn.onclick = () => {
+        this.convertMetric = !this.convertMetric;
+        this.renderDetail(recipe, detailPane);
+      };
+
       detailPane.createEl("h4", { text: "Ingredients" });
       const ul = detailPane.createEl("ul", { cls: "rd-check-list" });
       ingredients.forEach((line, idx) => {
@@ -1022,7 +1406,7 @@ class RecipeDeckView extends ItemView {
         });
         const cb = li.createEl("input", { type: "checkbox" });
         cb.checked = this.checkedIngs.has(idx);
-        li.createSpan({ text: scaleIngredientLine(line, this.scaleFactor) });
+        li.createSpan({ text: this.formatDisplayIngredient(line) });
         li.onclick = () => {
           if (this.checkedIngs.has(idx)) this.checkedIngs.delete(idx);
           else this.checkedIngs.add(idx);
@@ -1040,7 +1424,7 @@ class RecipeDeckView extends ItemView {
         });
         const cb = li.createEl("input", { type: "checkbox" });
         cb.checked = this.checkedSteps.has(idx);
-        li.createSpan({ text: `${idx + 1}. ${step}` });
+        li.createSpan({ text: `${idx + 1}. ${this.formatDisplayStep(step)}` });
         li.onclick = () => {
           if (this.checkedSteps.has(idx)) this.checkedSteps.delete(idx);
           else this.checkedSteps.add(idx);
@@ -1081,6 +1465,14 @@ class RecipeDeckView extends ItemView {
         }
       }
       new Notice(`Added ${totalIngs} ingredients from ${paths.length} recipes to ${this.plugin.settings.shoppingListPath}!`);
+    };
+
+    const cleanListBtn = bar.createEl("button", {
+      text: "🧹 Clean checked in shopping list",
+      cls: "rd-btn"
+    });
+    cleanListBtn.onclick = async () => {
+      await this.plugin.cleanCheckedShoppingItems();
     };
 
     const clearBtn = bar.createEl("button", { text: "🗑️ Clear week", cls: "rd-btn" });
@@ -1162,6 +1554,7 @@ class RecipeDeckView extends ItemView {
     const modeTabs = pane.createDiv({ cls: "rd-pills" });
     [
       ["url", "🌐 Import URL"],
+      ["text", "📋 Paste text"],
       ["mealdb", "🍽️ Search TheMealDB"],
       ["manual", "✍️ Add manually"]
     ].forEach(([key, label]) => {
@@ -1215,6 +1608,40 @@ class RecipeDeckView extends ItemView {
         } catch (err) {
           new Notice("Could not fetch URL: " + err.message);
         }
+      };
+    }
+
+    if (this.addMode === "text") {
+      const box = pane.createDiv({ cls: "rd-box" });
+      box.createDiv({ text: "Paste copied recipe text (ingredients + steps) from any webpage, book, or note:" });
+      const titleOpt = box.createEl("input", {
+        cls: "rd-input",
+        placeholder: "Recipe title (optional — uses first line if blank)",
+        value: this.rawPasteTitle
+      });
+      titleOpt.oninput = (e) => { this.rawPasteTitle = e.target.value; };
+
+      const pasteTa = box.createEl("textarea", {
+        cls: "rd-textarea",
+        placeholder: "Paste ingredients and instructions here..."
+      });
+      pasteTa.value = this.rawPasteText;
+      pasteTa.oninput = (e) => { this.rawPasteText = e.target.value; };
+
+      const parseBtn = box.createEl("button", {
+        text: "Parse text into preview",
+        cls: "rd-btn rd-btn-primary"
+      });
+      parseBtn.onclick = () => {
+        const parsed = parseRawRecipeText(this.rawPasteText, this.rawPasteTitle);
+        if (!parsed) {
+          new Notice("Paste some recipe text first.");
+          return;
+        }
+        const activeCat = this.filterPill.startsWith("cat:") ? this.filterPill.slice(4) : "";
+        if (activeCat && !parsed.category) parsed.category = activeCat;
+        this.draft = parsed;
+        this.render();
       };
     }
 
@@ -1376,6 +1803,8 @@ class RecipeDeckView extends ItemView {
       const created = await this.plugin.createRecipeNote(d);
       if (created) {
         this.draft = null;
+        this.rawPasteText = "";
+        this.rawPasteTitle = "";
         this.selectedPath = created.path;
         this.activeTab = "library";
         await this.render();
@@ -1712,6 +2141,44 @@ module.exports = class RecipeDeckPlugin extends Plugin {
     if (!silent) {
       new Notice(`Added ${ingredients.length} ingredients to ${path}`);
     }
+  }
+
+  async cleanCheckedShoppingItems() {
+    const path = this.settings.shoppingListPath.trim() || "Shopping List.md";
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice(`Could not find ${path}`);
+      return;
+    }
+    const content = await this.app.vault.read(file);
+    const lines = content.split("\n");
+    let removedCount = 0;
+    const filtered = lines.filter((line) => {
+      if (/^\s*[-*]\s*\[[xX]\]\s*/.test(line)) {
+        removedCount++;
+        return false;
+      }
+      return true;
+    });
+
+    // Drop empty ### Recipe headings that no longer have any unchecked items
+    const finalLines = [];
+    for (let i = 0; i < filtered.length; i++) {
+      if (/^###\s+/.test(filtered[i])) {
+        let j = i + 1;
+        while (j < filtered.length && filtered[j].trim() === "") j++;
+        if (j >= filtered.length || /^#+\s+/.test(filtered[j])) {
+          continue;
+        }
+      }
+      finalLines.push(filtered[i]);
+    }
+
+    const cleaned = finalLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+    await this.app.vault.modify(file, cleaned);
+    new Notice(removedCount > 0
+      ? `Removed ${removedCount} checked item(s) from ${path}`
+      : "No checked items to clean.");
   }
 
   async mirrorMadeToDailyNote(recipeTitle) {

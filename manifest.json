@@ -1,9 +1,9 @@
 {
   "id": "recipedeck",
   "name": "RecipeDeck",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "minAppVersion": "1.5.0",
-  "description": "A local recipe library and kitchen companion. Import recipes from URLs, browse TheMealDB, organize with custom categories, plan weekly meals, scale servings, mirror to Daily Notes, and send ingredients to your shopping list.",
+  "description": "A local recipe library and kitchen companion. Import recipes from URLs or text, browse TheMealDB, organize with custom categories, use the built-in kitchen timer with Wake Lock, plan weekly meals, and manage your shopping list.",
   "author": "fjordor-dev",
   "authorUrl": "https://github.com/fjordor-dev",
   "isDesktopOnly": false

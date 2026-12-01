@@ -550,6 +550,11 @@ class RecipeDeckView extends ItemView {
       if (!Ctx) return;
       if (!this.audioCtx) this.audioCtx = new Ctx();
       if (this.audioCtx.state === "suspended") this.audioCtx.resume();
+      const buf = this.audioCtx.createBuffer(1, 1, 22050);
+      const src = this.audioCtx.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.audioCtx.destination);
+      src.start(0);
     } catch (_) {}
   }
 

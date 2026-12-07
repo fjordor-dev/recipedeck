@@ -458,6 +458,7 @@ class RecipeDeckView extends ItemView {
     this.selectedPath = null;
     this.isEditingDetail = false;
     this.cookMode = false;
+    this.controlsCollapsed = false;
     this.isPickingShopping = false;
     this.shoppingPicked = new Set();
     this.scaleFactor = 1;
@@ -494,11 +495,63 @@ class RecipeDeckView extends ItemView {
     return "utensils";
   }
 
+
+  _initRecipeMobileFix() {
+    if (this._rdMobileInit || !this.contentEl) return;
+    this._rdMobileInit = true;
+    this.contentEl.addClass("rd-mobile-content");
+    if (!document.body.classList.contains("is-mobile")) return;
+
+    const applyBox = () => {
+      const root = this.contentEl?.querySelector(".rd-wrap");
+      if (!root) return;
+      const ae = document.activeElement;
+      const editing = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.tagName === "SELECT") && this.contentEl.contains(ae);
+      if (editing) {
+        const rect = this.contentEl.getBoundingClientRect();
+        const padTop = parseFloat(window.getComputedStyle(this.contentEl).paddingTop) || 0;
+        const top = Math.max(0, Math.floor(rect.top + padTop));
+        const vv = window.visualViewport;
+        const vh = vv ? (vv.height + vv.offsetTop) : window.innerHeight;
+        const avail = Math.max(220, Math.floor(vh - top));
+        root.addClass("rd-kb-open");
+        root.style.top = top + "px";
+        root.style.height = avail + "px";
+      } else {
+        root.removeClass("rd-kb-open");
+        root.style.top = "";
+        root.style.height = "";
+      }
+    };
+
+    this.contentEl.addEventListener("focusin", (ev) => {
+      const el = ev.target;
+      if (!el || (el.tagName !== "INPUT" && el.tagName !== "TEXTAREA")) return;
+      applyBox();
+      setTimeout(() => {
+        applyBox();
+        try { el.scrollIntoView({ block: "center", behavior: "smooth" }); } catch (e) {}
+      }, 260);
+    });
+
+    this.contentEl.addEventListener("focusout", () => {
+      setTimeout(applyBox, 180);
+    });
+
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", applyBox);
+      this.register(() => window.visualViewport?.removeEventListener("resize", applyBox));
+    }
+  }
+
   async onOpen() {
+    this._initRecipeMobileFix();
     this.registerEvent(
       this.app.metadataCache.on("changed", (file) => {
         const folder = (this.plugin.settings.recipesFolder || "Recipes").replace(/^\/+|\/+$/g, "");
-        if (this.activeTab === "library" && (!folder || file.path.startsWith(folder + "/"))) {
+        const ae = document.activeElement;
+        const isTyping = ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA") && this.contentEl?.contains(ae);
+        if (!isTyping && this.activeTab === "library" && (!folder || file.path.startsWith(folder + "/"))) {
           this.render();
         }
       })
@@ -694,6 +747,7 @@ class RecipeDeckView extends ItemView {
     const container = this.containerEl.children[1];
     container.empty();
     const wrap = container.createDiv({ cls: "rd-wrap" });
+    wrap.toggleClass("is-controls-hidden", Boolean(this.controlsCollapsed));
 
     // Topbar
     const topbar = wrap.createDiv({ cls: "rd-topbar" });
@@ -716,6 +770,17 @@ class RecipeDeckView extends ItemView {
       cls: `rd-tab-btn ${this.activeTab === "add" ? "is-active" : ""}`
     });
     addBtn.onclick = () => { this.activeTab = "add"; this.render(); };
+
+    if (this.activeTab === "library") {
+      const menuBtn = tabs.createEl("button", {
+        text: this.controlsCollapsed ? "\u25BC Show menu" : "\u25B2 Hide menu",
+        cls: `rd-tab-btn rd-menu-toggle ${this.controlsCollapsed ? "is-active" : ""}`
+      });
+      menuBtn.onclick = () => {
+        this.controlsCollapsed = !this.controlsCollapsed;
+        this.render();
+      };
+    }
 
     if (this.activeTab === "library") {
       await this.renderLibrary(wrap);
@@ -1031,6 +1096,8 @@ class RecipeDeckView extends ItemView {
   }
 
   async renderDetail(recipe, detailPane) {
+    const prevDetailScroll = detailPane.dataset.recipePath === recipe.path ? detailPane.scrollTop : 0;
+    detailPane.dataset.recipePath = recipe.path;
     detailPane.empty();
     const content = await this.app.vault.read(recipe.file);
     const { ingredients, steps } = parseRecipeSections(content);
@@ -1458,9 +1525,11 @@ class RecipeDeckView extends ItemView {
         cb.checked = this.checkedIngs.has(idx);
         li.createSpan({ text: this.formatDisplayIngredient(line) });
         li.onclick = () => {
-          if (this.checkedIngs.has(idx)) this.checkedIngs.delete(idx);
-          else this.checkedIngs.add(idx);
-          this.renderDetail(recipe, detailPane);
+          const nowDone = !this.checkedIngs.has(idx);
+          if (nowDone) this.checkedIngs.add(idx);
+          else this.checkedIngs.delete(idx);
+          cb.checked = nowDone;
+          li.toggleClass("is-done", nowDone);
         };
       });
     }
@@ -1476,11 +1545,17 @@ class RecipeDeckView extends ItemView {
         cb.checked = this.checkedSteps.has(idx);
         li.createSpan({ text: `${idx + 1}. ${this.formatDisplayStep(step)}` });
         li.onclick = () => {
-          if (this.checkedSteps.has(idx)) this.checkedSteps.delete(idx);
-          else this.checkedSteps.add(idx);
-          this.renderDetail(recipe, detailPane);
+          const nowDone = !this.checkedSteps.has(idx);
+          if (nowDone) this.checkedSteps.add(idx);
+          else this.checkedSteps.delete(idx);
+          cb.checked = nowDone;
+          li.toggleClass("is-done", nowDone);
         };
       });
+    }
+    if (prevDetailScroll > 0) {
+      detailPane.scrollTop = prevDetailScroll;
+      requestAnimationFrame(() => { detailPane.scrollTop = prevDetailScroll; });
     }
   }
 

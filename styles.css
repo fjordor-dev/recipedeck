@@ -664,3 +664,65 @@
     border-bottom: 1px solid var(--background-modifier-border);
   }
 }
+
+/* === HIDE MENU PILL & ANDROID KEYBOARD FIX (v0.3.5) === */
+.rd-wrap.is-controls-hidden > .rd-controls,
+.rd-wrap.is-controls-hidden > .rd-pills {
+  display: none;
+}
+
+.rd-tabs {
+  flex-wrap: wrap;
+}
+
+body.is-mobile .workspace-leaf-content .view-content.rd-mobile-content {
+  padding-left: 0;
+  padding-right: 0;
+  padding-bottom: 0;
+  overflow: hidden;
+}
+
+body.is-mobile .rd-add-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+body.is-mobile .rd-add-pane > *,
+body.is-mobile .rd-add-pane input,
+body.is-mobile .rd-add-pane textarea {
+  flex-shrink: 0;
+}
+
+body.is-mobile .rd-wrap.rd-kb-open {
+  position: fixed;
+  left: 0;
+  right: 0;
+  z-index: 25;
+  background: var(--background-primary);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+}
+
+body.is-mobile .rd-wrap.rd-kb-open .rd-add-pane,
+body.is-mobile .rd-wrap.rd-kb-open .rd-detail-pane,
+body.is-mobile .rd-wrap.rd-kb-open .rd-grid-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 48px;
+}
+
+body.is-mobile .rd-wrap.rd-kb-open .rd-add-pane::after,
+body.is-mobile .rd-wrap.rd-kb-open .rd-detail-pane::after {
+  min-height: 24px;
+}
+
+body.is-mobile .rd-wrap input,
+body.is-mobile .rd-wrap textarea,
+body.is-mobile .rd-wrap select {
+  font-size: 16px;
+}
